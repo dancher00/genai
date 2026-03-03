@@ -9,6 +9,13 @@
 
 import argparse
 import sys
+from pathlib import Path
+
+# Add DistrictPatrol extension source so DistrictPatrol package is importable when run via isaaclab.sh -p <this_script>
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_EXTENSION_SOURCE = _REPO_ROOT / "source" / "DistrictPatrol"
+if str(_EXTENSION_SOURCE) not in sys.path:
+    sys.path.insert(0, str(_EXTENSION_SOURCE))
 
 from isaaclab.app import AppLauncher
 
@@ -17,9 +24,14 @@ import cli_args  # isort: skip
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
-parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
-parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
-parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
+parser.add_argument(
+    "--video",
+    action="store_true",
+    default=False,
+    help="Record viewport videos during training (simulation view with drones). Requires a window (disables --headless).",
+)
+parser.add_argument("--video_length", type=int, default=200, help="Length of each recorded video in steps.")
+parser.add_argument("--video_interval", type=int, default=2000, help="Record a new video every N environment steps.")
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument(
@@ -40,7 +52,9 @@ cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 
-# always enable cameras to record video
+# Enable cameras only when not headless (quadcopter needs them for UI/play; headless uses vector obs only)
+if not getattr(args_cli, "headless", False):
+    args_cli.enable_cameras = True
 if args_cli.video:
     args_cli.enable_cameras = True
 
@@ -120,6 +134,26 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     agent_cfg.max_iterations = (
         args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
     )
+    # Headless: no window, no map, no cameras — use plane terrain and disable cameras
+    if args_cli.headless:
+        if hasattr(env_cfg, "enable_cameras"):
+            env_cfg.enable_cameras = False
+            print("[INFO] Headless: disabling cameras for training")
+        if hasattr(env_cfg, "terrain") and getattr(env_cfg.terrain, "terrain_type", None) == "usd":
+            import isaaclab.sim as sim_utils
+            from isaaclab.terrains import TerrainImporterCfg
+            env_cfg.terrain = TerrainImporterCfg(
+                prim_path=env_cfg.terrain.prim_path,
+                terrain_type="plane",
+                env_spacing=env_cfg.terrain.env_spacing,
+                collision_group=env_cfg.terrain.collision_group,
+                physics_material=env_cfg.terrain.physics_material,
+                debug_vis=False,
+            )
+            print("[INFO] Headless: using plane terrain (no USD map loaded)")
+        if hasattr(env_cfg, "scene") and hasattr(env_cfg.scene, "clone_in_fabric"):
+            env_cfg.scene.clone_in_fabric = True
+            print("[INFO] Headless: clone_in_fabric=True for plane")
 
     # set the environment seed
     # note: certain randomizations occur in the environment initialization so we set the seed here
